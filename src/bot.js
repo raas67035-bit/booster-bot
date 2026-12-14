@@ -223,6 +223,7 @@ const PAGES = {
   12: { cat: "Safety", rows: [
     ["antiminor", "[status|enable|disable|log|modrole|watch|attach|test]", "detect & remove self-reported minors (admin only)"],
     ["study", "[#log-channel …] [limit] [sample] [noocr]", "learn from past minor-detection logs of any bot: outcomes + regex replay (admin only)"],
+    ["servers", "", "manage connected servers privately (bot owner only)"],
   ] },
   13: { cat: "Utility", rows: [
     ["afk", "[reason]", "mark yourself as afk."],
@@ -255,7 +256,7 @@ const firstPageOf = (cat) => VALID_PAGES.find((page) => PAGES[page].cat === cat)
 const {isOwner:isBotOwner,resolve:resolveOwnerApplication}=require("./discord/bot-owner").ownerAccess(()=>client.application);
 const hasMemberPermission = (m, permission) => isBotOwner(m.author?.id) || Boolean(m.member?.permissions?.has(permission));
 const HIDDEN_CATS = new Set(["Booster", "Safety"]);
-const HIDDEN_CMDS = new Set(["booster", "antiminor", "study"]);
+const HIDDEN_CMDS = new Set(["booster", "antiminor", "study", "servers"]);
 const pagesFor = (uid) => VALID_PAGES.filter((pg) => isBotOwner(uid) || !HIDDEN_CATS.has(PAGES[pg].cat));
 const catsFor = (uid) => [...new Set(pagesFor(uid).map((page) => PAGES[page].cat))];
 const pageLabel = (page, uid) => {
@@ -1301,6 +1302,10 @@ function hasDeclaredAge(text, minorReason) {
 const cmds = new Map();
 const def = (names, perm, fn) => { for (const n of [].concat(names)) cmds.set(n, { perm, fn, name: [].concat(names)[0] }); };
 registerMusic(client, { def, card, err, usage, isBotOwner });
+const serverManager = require("./features/servers/servers").createServerManager({
+  client, isOwner: isBotOwner, resolveOwner: resolveOwnerApplication, getDb: () => db, save, durable,
+});
+def("servers", null, (message) => serverManager.open(message));
 
 function commandCard(m, p, cat, row) {
   const [name, args, desc] = row;
@@ -1324,6 +1329,7 @@ async function ownerHelp(m, prefix) {
     `• \`${prefix}booster\` — configure and manage booster perks.`,
     `• \`${prefix}antiminor\` — configure Safety and test detection.`,
     `• \`${prefix}study\` — review previous Safety logs.`,
+    `• \`${prefix}servers\` — manage servers in DM.`,
     `• \`${prefix}db export\` — receive a complete backup in DM.`,
     `• \`${prefix}db inspect\` — inspect the live database or an attached backup.`,
     `• \`${prefix}db read\` — replace bot data from a backup attached in DM.`,
@@ -3860,6 +3866,7 @@ client.on("roleUpdate",(_,role)=>{if(role.guild)reconcileRewards(role.guild).cat
 client.on("roleDelete",role=>{if(role.guild)reconcileRewards(role.guild).catch(()=>{});});
 client.once(Events.ClientReady, () => {
   void resolveOwnerApplication();
+  void (async () => { for (const guild of client.guilds.cache.values()) await serverManager.leaveIfBlacklisted(guild); })();
   void removeSlashCommands(client,e=>console.error("[slash cleanup]",e.code||e.name));
   console.log(`logged in as ${client.user.tag}`);
   const tick = () => runAutoBoosters().catch((e) => console.error("[booster autosweep]", e.code || e.name));
@@ -4006,11 +4013,13 @@ client.on("messageCreate", async (m) => {
       await resolveOwnerApplication();
       return ownerHelp(m, COMMAND_PREFIX);
     }
+    if (/^,servers\s*$/i.test(m.content.trim())) return serverManager.open(m);
     const args = /^,db(?:\s+([\s\S]*))?$/i.exec(m.content.trim());
     if (args) await cmds.get("db").fn(m, args[1]?.trim().split(/\s+/) ?? [], ",")
       .catch((e) => { console.error("[db command]", e.code || e.name); return say(m, "Couldn't complete that database operation."); });
     return;
   }
+  if (serverManager.isBlacklisted(m.guild.id)) return;
   const prefix = COMMAND_PREFIX;
   // if the command message was deleted before we answer, still post the answer in the channel
   const _reply = m.reply.bind(m);
@@ -4175,6 +4184,7 @@ const pendingSafety = new Set(), settledSafety = new Set();
 client.on("interactionCreate", async (i) => {
   try {
     if (i.isChatInputCommand?.()) return;
+    if (i.customId?.startsWith("servers:")) return await serverManager.onInteraction(i);
     if ((i.isButton() && /^(ms|lb|help|am):/.test(i.customId)) ||
         (i.isStringSelectMenu() && i.customId.startsWith("help:"))) await resolveOwnerApplication();
     // an old menu (e.g. the bot restarted meanwhile) is switched off; a used one stays alive 5 more minutes
@@ -4260,6 +4270,8 @@ client.on("interactionCreate", async (i) => {
   }
 });
 
+client.on("guildCreate", (guild) => serverManager.leaveIfBlacklisted(guild));
+
 // ---------------------------------------------------------------------
 //  Buttons / menus of command replies (help, leaderboard, modstats) turn grey and stop working after 5 minutes without use
 // ---------------------------------------------------------------------
@@ -4331,7 +4343,7 @@ if (IS_ENTRYPOINT) {
     }
     const timer = setInterval(flush, 5000);
     let stopping = false;
-    for(const event of ["messageCreate","guildMemberAdd","guildMemberRemove","guildMemberUpdate","guildMemberAvailable","interactionCreate","messageReactionAdd","messageReactionRemove","voiceStateUpdate","messageDelete","messageUpdate","roleUpdate","roleDelete","guildAuditLogEntryCreate"]){
+    for(const event of ["messageCreate","guildCreate","guildMemberAdd","guildMemberRemove","guildMemberUpdate","guildMemberAvailable","interactionCreate","messageReactionAdd","messageReactionRemove","voiceStateUpdate","messageDelete","messageUpdate","roleUpdate","roleDelete","guildAuditLogEntryCreate"]){
       for(const handler of client.listeners(event)){
         client.off(event,handler);
         client.on(event,(...args)=>{
