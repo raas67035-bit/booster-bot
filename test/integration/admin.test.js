@@ -378,7 +378,7 @@ test("case tools keep unrelated cases, and deleting a case leaves its sequence i
   assert.equal(f.cfg.caseSeq, 3);
 });
 
-test("Safety applies media rules to unknown prefix text but permits valid commands", async () => {
+test("Safety silently removes commands without an age in a protected channel", async () => {
   const f = fixture();
   f.cfg.antiminor.enabled = true;
   f.cfg.antiminor.mediaChannels = [CHAN];
@@ -388,8 +388,9 @@ test("Safety applies media rules to unknown prefix text but permits valid comman
   const dispatch = client.listeners("messageCreate")[0];
   await dispatch({ ...f.msg, content: ",not-a-real-command" });
   await dispatch({ ...f.msg, content: ",prefix" });
-  assert.equal(deleted, 1);
-  assert.match(f.replies.at(-1).content, /server's prefix/);
+  await dispatch({ ...f.msg, content: ",db export" });
+  assert.equal(deleted, 3);
+  assert.equal(f.replies.length, 0);
 });
 
 test("Booster rejects an unmanageable role and Utility handles a thread outside a category", async () => {
@@ -453,7 +454,7 @@ test("configured bot owner can use protected and hidden commands without server 
   t.after(() => { if (prior === undefined) delete process.env.BOT_OWNER_ID; else process.env.BOT_OWNER_ID = prior; });
   f.msg.member.permissions = { has: () => false };
   f.cfg.antiminor.enabled = true;
-  f.cfg.antiminor.mediaChannels = [CHAN];
+  f.cfg.antiminor.mediaChannels = ["100000000000000006"];
   f.msg.delete = async () => assert.fail("owner command must not be deleted by Safety");
   await dispatch({ ...f.msg, content: ",levelling on" });
   assert.equal(f.cfg.leveling, true);

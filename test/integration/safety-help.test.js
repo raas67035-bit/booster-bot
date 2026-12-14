@@ -80,6 +80,59 @@ test("Anti-minor catches clear claims and does not treat common conversation as 
     "I'm 15 jk I'm 25", "> I'm 15\nThat was a quote", "```txt\nI'm 15\n```"]) assert.equal(minorCheck(text), null, text);
 });
 
+test("watched channels silently remove messages without an age and preserve age detections", async () => {
+  const testGuild = "100000000000000121", testChannel = "100000000000000122";
+  const alerts = [], replies = [];
+  const guild = { id: testGuild, name: "Test Guild", channels: { cache: new Collection([[logId, { send: async (payload) => alerts.push(payload) }]]) } };
+  G(testGuild).antiminor = { enabled: true, channels: [testChannel], mediaChannels: [], logChannel: logId };
+  const dispatch = client.listeners("messageCreate")[0];
+  let messageId = 0;
+  const message = (content, extra = {}) => {
+    let deleted = 0;
+    return { msg: { id: String(++messageId), content, guild, channel: { id: testChannel, name: "intro" },
+      author: { id: USER, username: "Tester", bot: false }, member: { permissions: { has: () => false } },
+      attachments: new Collection(), stickers: new Collection(), reply: async (p) => replies.push(p),
+      delete: async () => { deleted++; }, ...extra }, count: () => deleted };
+  };
+  for (const content of ["Dom daddy here looking for an obedient btm", "I'm underage", "25 kg", "17:30", "I'm 25 points ahead", "I'm 25% done", "room 25", "> I'm 25\nhello"]) {
+    const m = message(content);
+    await dispatch(m.msg);
+    assert.equal(m.count(), 1, content);
+    assert.equal(alerts.length, 0, content);
+    assert.equal(replies.length, 0, content);
+  }
+  for (const content of ["25", "25 m looking", "I'm 25 years old", "I'm 100", "25yo", "M25", "25b", "bottom25", "18+", "I'm twenty five and looking", "ho 25 anni", "dom daddy here looking for a btm 25", "dom daddy 25 looking for a btm", `I was born in ${new Date().getFullYear() - 25}`]) {
+    const m = message(content);
+    await dispatch(m.msg);
+    assert.equal(m.count(), 0, content);
+    assert.equal(alerts.length, 0, content);
+  }
+  const minor = message("16 m looking");
+  await dispatch(minor.msg);
+  assert.equal(minor.count(), 1);
+  assert.equal(alerts.length, 1);
+});
+
+test("the age requirement applies to attachments, moderators, and edits in watched threads", async () => {
+  const testGuild = "100000000000000131", testParent = "100000000000000132", threadId = "100000000000000133";
+  const alerts = [];
+  const guild = { id: testGuild, name: "Test Guild", channels: { cache: new Collection([[logId, { send: async (payload) => alerts.push(payload) }]]) } };
+  G(testGuild).antiminor = { enabled: true, channels: [], mediaChannels: [testParent], logChannel: logId };
+  const channel = { id: threadId, name: "thread", isThread: () => true, parentId: testParent };
+  let deleted = 0, replied = 0;
+  const after = { id: "100000000000000134", content: "hello https://example.com", guild, channel,
+    author: { id: USER, username: "Tester", bot: false }, member: { permissions: { has: () => true } },
+    attachments: new Collection([["image", {}]]), stickers: new Collection(),
+    reply: async () => { replied++; }, delete: async () => { deleted++; } };
+  await client.listeners("messageCreate")[0]({ ...after });
+  await client.listeners("messageUpdate")[1]({ ...after, content: "25 m", editedTimestamp: 1 }, { ...after, editedTimestamp: 2 });
+  assert.equal(deleted, 2);
+  assert.equal(replied, 0);
+  assert.equal(alerts.length, 0);
+  await client.listeners("messageCreate")[0]({ ...after, content: "25 m" });
+  assert.equal(deleted, 2);
+});
+
 test("an edited message in a watched thread is checked and a failed deletion is visible to moderators", async () => {
   const alerts = [];
   const logger = { send: async (payload) => { alerts.push(payload); return payload; } };

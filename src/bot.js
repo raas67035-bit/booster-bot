@@ -1262,6 +1262,38 @@ function minorCheck(text, dbg) {
   return `age ${minors[0].n}`;
 }
 
+// Recognize age declarations separately from minorCheck: adults also need to be
+// able to post, while a keyword such as "underage" does not give an age.
+function hasDeclaredAge(text, minorReason) {
+  if (minorReason?.startsWith("age ")) return true;
+  const cleaned = String(text || "").replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/^\s*>.*$/gm, " ");
+  const t = minorNorm(cleaned).replace(/[’‘]/g, "'");
+  const age = "(?:1(?:[01][0-9]|20)|[1-9]\\d?)"; // 1–120
+  const unit = "(?!\\s*(?:(?:cm|kg|lbs?|pounds?|inch(?:es)?|ft|feet|mins?|minutes?|hours?|hrs?|days?|weeks?|months?|years?\\b(?!\\s*old\\b)|yrs?\\b(?!\\s*old\\b)|gb|tb|mb|kb|fps|hz|mph|km|mm|degrees?|points?|places?|goals?|screens?|steps?)\\b|%))";
+  const self = new RegExp("\\b(?:i'?m|im|i am|iam|my age is|aged?|age is|age:|i just turned|just turned|turning|ho)\\s*:?\\s*(" + age + ")(?![\\d.,:/-]\\s*\\d)\\b" + unit, "g");
+  if (self.test(t)) return true;
+  const explicit = new RegExp("(?<![\\d.:,/$€£#])(" + age + ")\\s*(?:yo\\b|y/o\\b|y\\.o\\.?|yrs? old\\b|years? old\\b|anni\\b)");
+  if (explicit.test(t)) return true;
+  const intro = new RegExp("^\\W{0,8}(?:(?:dms?|dm's)\\s+open\\s+)?(?:m\\s?)?(" + age + ")(?!\\d|[.,:/-]\\s*\\d)" + unit + "\\s*(?:[mf]\\b|male\\b|female\\b|boy\\b|girl\\b|guy\\b|bttm\\b|btm\\b|bottom\\b|top\\b|vers\\b|verse\\b|femboy\\b|twink\\b|dms?\\b|mp\\b|pm\\b|hmu\\b|lf\\b|looking\\b|lookin\\b|horny\\b|here\\b|black\\b|big\\b|chubby\\b|[+|,.!~\\-:]|$)");
+  if (intro.test(t)) return true;
+  const adjacent = new RegExp("(?<![a-z0-9'./:$€£#])(?:m\\s?-?\\s?(" + age + ")|(" + age + ")\\s*[/|,.\\-]?\\s*(?:m|f|male|female|boy|girl|guy|nb|trans)\\b)(?![a-z0-9'])" + unit, "g");
+  for (const r of t.matchAll(adjacent)) if (!/^\s*(?:away|long|tall|high|deep|wide|apart|from|per|\/s)/.test(t.slice(r.index + r[0].length))) return true;
+  const role = new RegExp("(?<![a-z0-9'./:$€£#])(?:(?:b|bottom|btm|bttm|top|dm|md)-?" + age + "|" + age + "-?(?:b|bottom|btm|bttm|top|dm|dms|md|vers))(?![a-z0-9'])" + unit);
+  if (role.test(t)) return true;
+  const standalone = new RegExp("(?<![a-z0-9'./:$€£#])" + age + "(?!\\d|[.,:/-]\\s*\\d)" + unit + "(?=\\s*(?:[mf]\\b|male\\b|female\\b|boy\\b|girl\\b|guy\\b|bttm\\b|btm\\b|bottom\\b|top\\b|dom\\b|sub\\b|daddy\\b|switch\\b|vers\\b|dms?\\b|looking\\b|lookin\\b|seeking\\b|here\\b|[+|,.!~:)\\]]|$))", "g");
+  for (const r of t.matchAll(standalone)) {
+    if (!/\b(?:room|page|chapter|season|episode|part|number|no|version|level|lvl|rank|size)\s*$/.test(t.slice(0, r.index))) return true;
+  }
+  const birth = /(?:^\s*|\bi (?:was )?)born(?: in)?\s+((?:19|20)\d\d)\b/g;
+  for (const r of t.matchAll(birth)) {
+    const years = new Date().getFullYear() - Number(r[1]);
+    if (years >= 0 && years <= 120) return true;
+  }
+  const words = "(?:eighteen|nineteen|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?)";
+  return new RegExp("\\b(?:i'?m|im|i am|iam|aged?|age is|turned|turning)\\s+" + words + "\\b").test(t) ||
+    new RegExp("^\\W*" + words + "(?=$|\\s*(?:yo\\b|y/o\\b|years? old\\b|yrs? old\\b|[mf]\\b|male\\b|female\\b|[|,.!~:-]))").test(t);
+}
+
 // ---------------------------------------------------------------------
 //  Commands
 // ---------------------------------------------------------------------
@@ -2619,6 +2651,7 @@ def("antiminor", P.Administrator, async (m, a, p) => {
     const text = a.slice(1).join(" ");
     if (!text) return usage(m, p, "antiminor test <text>");
     const why = minorCheck(text);
+    if (!hasDeclaredAge(text, why)) return note(m, false, "would be **removed silently** — no age detected", undefined, "NO AGE", "bad");
     return why ? note(m, false, `would be **removed** — ${why}`, undefined, "FLAGGED", "bad") : note(m, true, "looks **clean**, it would not be flagged", undefined, "CLEAN", "good");
   }
   if (sub !== "status") return usage(m, p, U);
@@ -3726,22 +3759,18 @@ async function logMinor(m, am, why, kind, removal) {
 function safetyMode(channel, cfg) {
   if (!cfg.enabled || !channel) return null;
   const ids = [channel.id, ...(channel.isThread?.() ? [channel.parentId] : [])];
-  if (ids.some((id) => cfg.mediaChannels.includes(id))) return "media";
-  return ids.some((id) => cfg.channels.includes(id)) ? "watch" : null;
-}
-
-function canRunCommand(m, name) {
-  const command = cmds.get(name);
-  return command && (!HIDDEN_CMDS.has(command.name) || isBotOwner(m.author?.id)) &&
-    (!command.perm || hasMemberPermission(m, command.perm));
+  if (ids.some((id) => cfg.mediaChannels?.includes(id))) return "media";
+  return ids.some((id) => cfg.channels?.includes(id)) ? "watch" : null;
 }
 
 const safetyRemovals = new Set();
 async function enforceSafety(m, cfg, mode) {
   const detail = {};
   const why = m.content && minorCheck(m.content, detail);
-  // Media-only channels retain their existing link, sticker, and moderator exceptions.
-  if (!why && (mode !== "media" || m.attachments?.size || m.stickers?.size ||
+  const hasAge = hasDeclaredAge(m.content, why);
+  // The age requirement also applies to attachments, links, and moderators.
+  // Once an age is present, retain the existing media-only rules.
+  if (hasAge && !why && (mode !== "media" || m.attachments?.size || m.stickers?.size ||
       /https?:\/\//i.test(m.content) || m.member?.permissions.has(P.ManageMessages))) return false;
   if (m.id && safetyRemovals.has(m.id)) return true;
   if (m.id) safetyRemovals.add(m.id);
@@ -3754,7 +3783,7 @@ async function enforceSafety(m, cfg, mode) {
         console.error("[antiminor delete]", e.code || e.name);
       }
     }
-    if (why) await logMinor(m, cfg, why, detail.kind, removal);
+    if (hasAge && why) await logMinor(m, cfg, why, detail.kind, removal);
     return true;
   } finally { if (m.id) safetyRemovals.delete(m.id); }
 }
@@ -3835,6 +3864,12 @@ client.on("messageCreate", async (m) => {
   const isCmd = m.content.startsWith(prefix);
   const cmdName = isCmd ? m.content.slice(prefix.length).trim().split(/\s+/)[0]?.toLowerCase() : null;
 
+  // Check the stored config without initializing defaults: database commands
+  // must not mutate the snapshot merely by reading or exporting it.
+  const safetyConfig = db.guilds?.[m.guild.id]?.antiminor;
+  const safety = safetyConfig && safetyMode(m.channel, safetyConfig);
+  if (safety && await enforceSafety(m, safetyConfig, safety)) return;
+
   if (cmdName === "db") {
     const words = m.content.slice(prefix.length).trim().split(/\s+/).slice(1);
     try { await cmds.get("db").fn(m, words, prefix); }
@@ -3844,8 +3879,6 @@ client.on("messageCreate", async (m) => {
   // Permission checks inside commands must not race the initial application fetch.
   if (cmds.has(cmdName)) await resolveOwnerApplication();
   const g = G(m.guild.id);
-  const safety = safetyMode(m.channel, g.antiminor);
-  if (safety && !canRunCommand(m, cmdName) && await enforceSafety(m, g.antiminor, safety)) return;
 
   // sticky (debounced so quick chatter doesn't create duplicates)
   if (g.sticky[m.channel.id]) {
