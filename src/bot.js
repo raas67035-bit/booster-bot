@@ -13,7 +13,7 @@ const { count, MOD_KINDS: MS_KINDS, parseModStats, parseXpRows } = require("./sh
 
 const { LevelSyncError, syncLevelRoles } = require("./features/leveling/level-sync");
 const { readLevelHistory } = require("./features/leveling/level-history");
-const { openPostgres } = require("./storage/postgres-store");
+const { openPostgres, snapshotState } = require("./storage/postgres-store");
 const { gzip, gunzip } = require("node:zlib");
 const { promisify } = require("node:util");
 const { listBoostMembers, freshBoostMember, guardedSweep } = require("./features/booster/booster-sync");
@@ -39,6 +39,7 @@ function readFileDb() {
 }
 let db = process.env.DATABASE_URL && IS_ENTRYPOINT ? emptyDb() : readFileDb();
 let postgres, dirty = false, draining=false;
+const inflight = new Map();
 const save = () => { dirty = true; };
 let dbTail = Promise.resolve();
 function queueDb(fn) {
@@ -121,8 +122,7 @@ const DEFAULTS = () => ({
     boostMsg: "thanks for boosting **{server}**, {user}!", unboostMsg: "{user} stopped boosting **{server}**",
   },
 });
-function G(id) {
-  const cur = (db.guilds[id] ||= {});
+function initializeGuild(cur) {
   cur.prefix = COMMAND_PREFIX;
   for (const [k, v] of Object.entries(DEFAULTS())) {
     if (!(k in cur)) cur[k] = v;
@@ -131,6 +131,7 @@ function G(id) {
   }
   return cur;
 }
+function G(id) { return initializeGuild(db.guilds[id] ||= {}); }
 
 // ---------------------------------------------------------------------
 //  Help card renderer (canvas)
@@ -736,7 +737,7 @@ async function caseReply(m, id, type, user, reason, extra = {}) {
   return m.reply({ files: [new AttachmentBuilder(buf, { name: "case.png" })], allowedMentions: { parse: [], repliedUser: false } }).catch((e) => { console.error("[case send]", e.message); return null; });
 }
 
-const {renderLimited,cached:rankCache}=require("./features/leveling/rank-service");
+const {renderLimited,cached:rankCache,clearCache:clearRankCache}=require("./features/leveling/rank-service");
 async function rankAvatar(url) {
   if (url.startsWith("data:image/")) return loadImage(url); // local preview
   const hit=imgCache.get(url);if(hit && Date.now()-hit.t<600000)return hit.img;
@@ -1324,7 +1325,8 @@ async function ownerHelp(m, prefix) {
     `• \`${prefix}antiminor\` — configure Safety and test detection.`,
     `• \`${prefix}study\` — review previous Safety logs.`,
     `• \`${prefix}db export\` — receive a complete backup in DM.`,
-    `• \`${prefix}db read\` — inspect the live database or a backup attached in DM.`,
+    `• \`${prefix}db inspect\` — inspect the live database or an attached backup.`,
+    `• \`${prefix}db read\` — replace bot data from a backup attached in DM.`,
   ].join("\n"), allowedMentions: { parse: [], repliedUser: false } };
   if (!m.guild) return say(m, payload.content);
   try { await m.author.send(payload); }
@@ -2674,6 +2676,7 @@ const zipDb = promisify(gzip), unzipDb = promisify(gunzip);
 const backupPart = /^xx-db\.json\.gz\.part-(\d{3})-of-(\d{3})$/;
 
 class DatabaseReadError extends Error {}
+class DatabaseRestoreError extends Error {}
 
 // Exports are delivered as consecutive DM messages. A reply to any part can
 // identify the other parts without copying a large backup into a new message.
@@ -2753,11 +2756,15 @@ async function readDatabaseBackup(files) {
   return { state, extras };
 }
 
-async function databaseAttachments(state, extras = {}) {
+async function databaseAttachments(state, extras = {}, requireReadable = false) {
   const bytes = Buffer.from(JSON.stringify({ ...extras, schemaVersion: 2, exportedAt: extras.exportedAt ?? new Date().toISOString(), data: state }));
+  if (requireReadable && bytes.length > DB_READ_BYTES)
+    throw new DatabaseRestoreError("The safety backup exceeds the restore size limit. No data was changed.");
   if (bytes.length <= DB_EXPORT_BYTES) return [new AttachmentBuilder(bytes, { name: "xx-db.json" })];
   const compressed = await zipDb(bytes);
   const parts = Math.ceil(compressed.length / DB_EXPORT_BYTES);
+  if (requireReadable && (parts > DB_READ_PARTS || compressed.length > DB_READ_BYTES + 1024 * 1024))
+    throw new DatabaseRestoreError("The safety backup exceeds the restore size limit. No data was changed.");
   if (parts === 1) return [new AttachmentBuilder(compressed, { name: "xx-db.json.gz" })];
   const pad = (i) => String(i).padStart(3, "0");
   return Array.from({ length: parts }, (_, i) => new AttachmentBuilder(
@@ -2800,19 +2807,166 @@ async function inspectionAttachments(state) {
   ));
 }
 
+// Database data is keyed by Discord server ID. Report positive XP separately:
+// zero and invalid totals do not appear on the leaderboard.
+function databaseXpSummary(state) {
+  return Object.entries(state.guilds).map(([id, guild]) => {
+    const rows = recordObject(guild.xp) ? Object.values(guild.xp) : [];
+    let positive = 0, invalid = 0;
+    for (const row of rows) {
+      const total = xpTotal(row?.total);
+      if (total === null) invalid++;
+      else if (total > 0) positive++;
+    }
+    return { id, records: rows.length, positive, invalid };
+  });
+}
+
+function restoredXpMatches(expected, actual) {
+  const expectedIds = Object.keys(expected.guilds).sort(), actualIds = Object.keys(actual.guilds).sort();
+  if (!require("node:util").isDeepStrictEqual(expectedIds, actualIds)) return false;
+  for (const id of expectedIds) {
+    const left = expected.guilds[id].xp ?? {}, right = actual.guilds[id].xp ?? {};
+    if (!recordObject(left) || !recordObject(right)) return false;
+    const leftIds = Object.keys(left).sort(), rightIds = Object.keys(right).sort();
+    if (!require("node:util").isDeepStrictEqual(leftIds, rightIds)) return false;
+    for (const userId of leftIds) {
+      const a = xpTotal(left[userId]?.total), b = xpTotal(right[userId]?.total);
+      if (a !== b || (a === null && !require("node:util").isDeepStrictEqual(left[userId]?.total, right[userId]?.total))) return false;
+    }
+  }
+  return true;
+}
+
+async function currentDatabaseBackup() {
+  if (!postgres) return { state: structuredClone(db), extras: {} };
+  return queueDb(async () => {
+    const logical = structuredClone(db), storage = await postgres.exportSnapshot();
+    logical.xpLedger = [...(logical.xpLedger || []), ...storage.tables.xp_ledger];
+    for (const { guild_id, payload } of storage.tables.level_announcement_outbox) {
+      const g = (logical.guilds[guild_id] ??= {});
+      (g.pendingLevelAnnouncements ??= []).push(typeof payload === "string" ? JSON.parse(payload) : payload);
+    }
+    return { state: logical, extras: { postgresSnapshot: { version: 1, jsonColumns: "text", ...storage } } };
+  });
+}
+
+async function sendDatabaseBackup(author, state, extras, allow, requireReadable = false) {
+  const files = await databaseAttachments(state, extras, requireReadable);
+  for (let i = 0; i < files.length; i++) await author.send({
+    content: files.length === 1 ? "Complete bot database backup." :
+      `Database backup part ${i + 1}/${files.length}. Keep all parts together.`,
+    files: [files[i]], allowedMentions: allow,
+  });
+}
+
+function matchingSnapshot(state, snapshot) {
+  const logical = structuredClone(state), physical = snapshotState(snapshot);
+  for (const value of [logical, physical]) {
+    value.xpLedger ??= [];
+    for (const guild of Object.values(value.guilds)) initializeGuild(guild);
+  }
+  return require("node:util").isDeepStrictEqual(logical, physical);
+}
+
+async function restoreDatabase(message, state, extras, allow) {
+  if (draining) throw new DatabaseRestoreError("The bot is already stopping or restoring.");
+  if (Object.keys(state.guilds).some(id => !/^\d{1,20}$/.test(id)))
+    throw new DatabaseRestoreError("The backup contains an invalid server ID. No data was changed.");
+  if (extras.postgresSnapshot && (!postgres || !matchingSnapshot(state, extras.postgresSnapshot)))
+    throw new DatabaseRestoreError("The backup's logical data and PostgreSQL snapshot do not match, or the storage type is different. No data was changed.");
+  draining = true;
+  let committed = false, available = true;
+  try {
+    for (const timer of stickyTimers.values()) clearTimeout(timer);
+    stickyTimers.clear();
+    let timeout;
+    try {
+      await Promise.race([
+        (async () => {
+          await Promise.allSettled([voiceWork, ...[...inflight].filter(([, original]) => original !== message).map(([job]) => job),
+            ...xpJobs.values(), ...rewardMemberJobs.values(), ...levelAnnouncementJobs.values(), ...boostUpdates.values()]);
+          while (boosterJobs.size || rosterRuns.size || rewardRuns.size || stickySending.size)
+            await new Promise(resolve => setTimeout(resolve, 50));
+          await durable();
+        })(),
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new DatabaseRestoreError("Ongoing activity did not finish; retry later. No data was changed.")), 120000); }),
+      ]);
+    } finally { clearTimeout(timeout); }
+    if (postgres && await postgres.hasUnmanagedTables())
+      throw new DatabaseRestoreError("This database contains tables absent from the bot backup. No data was changed; use a complete PostgreSQL backup to restore the whole database.");
+    const before = await currentDatabaseBackup();
+    if (before.extras.postgresSnapshot && !matchingSnapshot(before.state, before.extras.postgresSnapshot))
+      throw new DatabaseRestoreError("Current logical state and PostgreSQL snapshot differ; no data was changed. Retry after saving ongoing changes.");
+    // A failed or partial DM delivery always prevents the restore.
+    try { await sendDatabaseBackup(message.author, before.state, before.extras, allow, true); }
+    catch (error) {
+      if (error instanceof DatabaseRestoreError) throw error;
+      throw new DatabaseRestoreError("Couldn't send the safety backup by DM. No data was changed.");
+    }
+    if (postgres) {
+      // A lost connection during COMMIT can leave the result unknown. Reopen
+      // the store even on failure so old in-memory data cannot overwrite it.
+      committed = true;
+      available = false;
+      let restoreError;
+      try {
+        if (extras.postgresSnapshot) await postgres.restoreSnapshot(extras.postgresSnapshot);
+        else await postgres.restoreLogical(state);
+      } catch (error) { restoreError = error; console.error("[db restore transaction]", error.code || error.name); }
+      try {
+        await postgres.close();
+        postgres = await openPostgres(process.env.DATABASE_URL, readFileDb, { onLost: () => { client.destroy(); process.exit(1); } });
+        db = normalizeDb(postgres.data);
+      } catch (error) {
+        console.error("[db restore reconnect]", error.code || error.name);
+        throw new DatabaseRestoreError("The restore outcome is uncertain and the bot could not reload the database; it will restart. Keep the safety backup.");
+      }
+      available = true;
+      dirty = false;
+      rosterReady.clear();
+      rosterVersion.clear();
+      clearRankCache();
+      if (restoreError) throw new DatabaseRestoreError("The restore could not be confirmed. The bot reloaded the database; check its state and keep the safety backup.");
+    } else {
+      const tmp = DB_PATH + ".tmp";
+      try {
+        fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, flush: true });
+        fs.renameSync(tmp, DB_PATH);
+      } catch (error) { try { fs.unlinkSync(tmp); } catch {} throw error; }
+      db = structuredClone(state);
+      committed = true;
+    }
+    dirty = false;
+    resetConfirmations.clear();
+    clearRankCache();
+    if (!restoredXpMatches(state, db))
+      throw new DatabaseRestoreError("The backup was applied, but XP verification failed. Keep the safety backup and check the database before retrying.");
+    return databaseXpSummary(db);
+  } finally {
+    if (!committed || available) {
+      draining = false;
+      if (committed && postgres) for (const guild of client.guilds.cache.values())
+        void refreshRoster(guild).catch(error => console.error("[restore roster]", error.code || error.name));
+    }
+    else if (IS_ENTRYPOINT) setTimeout(() => process.exit(1), 1000);
+  }
+}
+
 def("db", null, async (m, args, prefix) => {
   const app=m.client?.application ?? client.application;
   if (!isBotOwner(m.author.id,app) && !isBotOwner(m.author.id,await resolveOwnerApplication(app)))
     return say(m, "Only the bot owner can use this command.");
   const action = args[0]?.toLowerCase();
-  if (args.length !== 1 || !["export", "read"].includes(action)) {
-    return say(m, `Use \`${prefix}db export\` or \`${prefix}db read\`. Use DMs to inspect an attached backup privately.`);
+  if (args.length !== 1 || !["export", "read", "inspect"].includes(action)) {
+    return say(m, `Use \`${prefix}db export\`, \`${prefix}db inspect\` or \`${prefix}db read\` with a backup in DM.`);
   }
   const allow = { parse: [], repliedUser: false };
   let state = db, extras = {};
-  const attached = action === "read" && Boolean(m.attachments?.size || m.reference?.messageId);
+  const attached = action !== "export" && Boolean(m.attachments?.size || m.reference?.messageId);
+  if (action === "read" && !attached) return say(m, "Attach the backup in DM to replace the bot database.");
   if (attached) {
-    if (m.guild) return say(m, "Inspect backups in a DM with the bot. Backups can contain private data from multiple servers.");
+    if (m.guild) return say(m, `Upload the backup and run \`${prefix}db ${action}\` in a DM with the bot; backups can contain private data from multiple servers.`);
     try {
       const source = m.attachments?.size ? m : await m.fetchReference();
       const files = m.attachments?.size ? [...source.attachments.values()] : await referencedBackupFiles(m, source);
@@ -2822,41 +2976,42 @@ def("db", null, async (m, args, prefix) => {
       return say(m, `Couldn't read that backup. ${detail}`);
     }
   }
+  if (action === "read") {
+    try {
+      const summary = await restoreDatabase(m, state, extras, allow);
+      const count = summary.reduce((sum, guild) => sum + guild.records, 0);
+      return say(m, `Database replaced. The previous database backup was sent above. Restored ${count} XP records across ${summary.length} servers. Use \`${prefix}db inspect\` to see server IDs and XP counts.`);
+    } catch (e) {
+      console.error("[db restore]", e.code || e.name);
+      if (e instanceof DatabaseRestoreError) return say(m, e.message);
+      return say(m, "Couldn't complete the restore. Check the backup and the bot logs; keep the backup sent above if present.");
+    }
+  }
   let preparing = true;
   try {
-    if (postgres && !attached) ({ state, extras } = await queueDb(async () => {
-      // The in-memory logical state may contain pending writes. Retain it and
-      // the committed PostgreSQL rows as separate representations.
-      const logical = structuredClone(db);
-      const storage = await postgres.exportSnapshot();
-      logical.xpLedger = [...(logical.xpLedger || []), ...storage.tables.xp_ledger];
-      for (const { guild_id, payload } of storage.tables.level_announcement_outbox) {
-        const g = (logical.guilds[guild_id] ??= {});
-        (g.pendingLevelAnnouncements ??= []).push(typeof payload === "string" ? JSON.parse(payload) : payload);
-      }
-      return { state: logical, extras: { postgresSnapshot: { version: 1, jsonColumns: "text", ...storage } } };
-    }));
+    if (postgres && !attached) ({ state, extras } = await currentDatabaseBackup());
     if (action === "export") {
-      const files = await databaseAttachments(state, extras);
       preparing = false;
-      for (let i = 0; i < files.length; i++) {
-        await m.author.send({ content: files.length === 1 ? "Complete bot database backup." :
-          `Database backup part ${i + 1}/${files.length}. Keep all parts together.`, files: [files[i]], allowedMentions: allow });
-      }
+      await sendDatabaseBackup(m.author, state, extras, allow);
     } else {
       // The files and counts must describe the same point in time even if XP
       // arrives while compression or DM delivery is in progress.
       state = structuredClone(state);
-      const guilds = Object.values(state.guilds);
+      const guilds = Object.values(state.guilds), xp = databaseXpSummary(state);
       const count = (key) => guilds.reduce((sum, g) => sum + Object.keys(g?.[key] ?? {}).length, 0);
+      const serverLines = xp.filter(guild => guild.records).sort((a, b) => b.positive - a.positive || a.id.localeCompare(b.id));
+      const serverSummary = serverLines.slice(0, 10).map(guild =>
+        `${/^\d{1,20}$/.test(guild.id) ? guild.id : "Invalid server ID"}: ${guild.positive} with XP / ${guild.records} records${guild.invalid ? ` (${guild.invalid} invalid)` : ""}`);
+      if (serverLines.length > 10) serverSummary.push(`…and ${serverLines.length - 10} other servers with XP records.`);
       const report = await inspectionAttachments(state);
       // Include the complete data, including fields unknown to the XP report.
       const json = await databaseAttachments(state, extras);
       preparing = false;
       await m.author.send({ content: [
         attached ? "Database backup summary" : `Current bot database · ${postgres ? "PostgreSQL" : "JSON file"}`,
-        `Servers: ${guilds.length}`, `XP records: ${count("xp")}`, `Moderation cases: ${count("cases")}`,
+        `Servers: ${guilds.length}`, `XP records: ${xp.reduce((sum, guild) => sum + guild.records, 0)}`, `Moderation cases: ${count("cases")}`,
         `AFK records: ${Object.keys(state.afk).length}`,
+        ...(serverSummary.length ? ["XP by server (server ID: positive / records):", ...serverSummary] : ["No server has XP records."]),
         "Next: XP report and complete data. Levels are calculated using this bot's formula. No database changes made.",
       ].join("\n"), allowedMentions: allow });
       for (const file of [...report, ...json]) {
@@ -4176,14 +4331,13 @@ if (IS_ENTRYPOINT) {
     }
     const timer = setInterval(flush, 5000);
     let stopping = false;
-    const inflight = new Set();
-    for(const event of ["messageCreate","guildMemberAdd","guildMemberRemove","guildMemberUpdate","guildMemberAvailable","interactionCreate","messageReactionAdd"]){
+    for(const event of ["messageCreate","guildMemberAdd","guildMemberRemove","guildMemberUpdate","guildMemberAvailable","interactionCreate","messageReactionAdd","messageReactionRemove","voiceStateUpdate","messageDelete","messageUpdate","roleUpdate","roleDelete","guildAuditLogEntryCreate"]){
       for(const handler of client.listeners(event)){
         client.off(event,handler);
         client.on(event,(...args)=>{
-          if(stopping)return;
+          if(stopping || draining)return;
           const job=Promise.resolve().then(()=>handler(...args));
-          inflight.add(job);job.catch(e=>console.error("[event]",event,e.code||e.name)).finally(()=>inflight.delete(job));
+          inflight.set(job,args[0]);job.catch(e=>console.error("[event]",event,e.code||e.name)).finally(()=>inflight.delete(job));
         });
       }
     }
@@ -4191,7 +4345,7 @@ if (IS_ENTRYPOINT) {
       if (stopping) return;
       stopping = draining = true;
       clearInterval(timer);
-      await Promise.allSettled([voiceWork,...inflight,...xpJobs.values(),...rewardMemberJobs.values(),...levelAnnouncementJobs.values(),...boostUpdates.values()]);
+      await Promise.allSettled([voiceWork,...inflight.keys(),...xpJobs.values(),...rewardMemberJobs.values(),...levelAnnouncementJobs.values(),...boostUpdates.values()]);
       while(boosterJobs.size||rosterRuns.size||rewardRuns.size) await new Promise(r=>setTimeout(r,50));
       await client.destroy();
       await dbTail;
@@ -4206,4 +4360,4 @@ if (IS_ENTRYPOINT) {
   start().catch((e) => { console.error("[startup]", e.code || e.name); process.exit(1); });
 }
 
-module.exports = { client, cmds, G, reconcileRewards, runAutoBoosters, deliverLevelAnnouncements, PAGES, helpMessage, minorCheck, cumulative, levelOf, makeOcr, ocrUrl, runPingOnJoin };
+module.exports = { client, cmds, G, reconcileRewards, runAutoBoosters, deliverLevelAnnouncements, PAGES, helpMessage, minorCheck, cumulative, levelOf, makeOcr, ocrUrl, runPingOnJoin, restoredXpMatches };
