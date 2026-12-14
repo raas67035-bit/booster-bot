@@ -143,9 +143,9 @@ for (const [file, weight] of [["Poppins-Regular.ttf", "r"], ["Poppins-Medium.ttf
     const p = path.join(FONT_DIR, file);
     if (fs.existsSync(p)) GlobalFonts.registerFromPath(p, "Poppins" + weight);
     else GlobalFonts.registerFromPath(path.join(BUNDLED_FONTS, file), "Poppins" + weight);
-  } catch (e) { console.error("[font] errore:", e.message); }
+  } catch (e) { console.error("[font] error:", e.message); }
 }
-console.log("[font] Poppins caricato:", ["r", "m", "b"].every((w) => GlobalFonts.has("Poppins" + w)));
+console.log("[font] Poppins loaded:", ["r", "m", "b"].every((w) => GlobalFonts.has("Poppins" + w)));
 const F = (w, size) => `${size}px ${GlobalFonts.has("Poppins" + w) ? "Poppins" + w : "Arial, Helvetica, sans-serif"}`;
 
 const C = {
