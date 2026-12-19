@@ -94,23 +94,29 @@ test("watched channels silently remove messages without an age and preserve age 
       attachments: new Collection(), stickers: new Collection(), reply: async (p) => replies.push(p),
       delete: async () => { deleted++; }, ...extra }, count: () => deleted };
   };
-  for (const content of ["Dom daddy here looking for an obedient btm", "I'm underage", "25 kg", "17:30", "I'm 25 points ahead", "I'm 25% done", "room 25", "> I'm 25\nhello"]) {
+  for (const content of ["Dom daddy here looking for an obedient btm", "I'm underage", "25 kg", "17:30", "I'm 25 points ahead", "I'm 25% done", "room 25", "> I'm 25\nhello",
+    "F18 fighter jet", "18 mV output", "25 US dollars", "25 BBC channels", "> F18 dms open\nhello"]) {
     const m = message(content);
     await dispatch(m.msg);
     assert.equal(m.count(), 1, content);
     assert.equal(alerts.length, 0, content);
     assert.equal(replies.length, 0, content);
   }
-  for (const content of ["25", "25 m looking", "I'm 25 years old", "I'm 100", "25yo", "M25", "25b", "bottom25", "18+", "I'm twenty five and looking", "ho 25 anni", "dom daddy here looking for a btm 25", "dom daddy 25 looking for a btm", `I was born in ${new Date().getFullYear() - 25}`]) {
+  for (const content of ["25", "25 m looking", "I'm 25 years old", "I'm 100", "25yo", "M25", "25b", "bottom25", "18+", "I'm twenty five and looking", "ho 25 anni", "dom daddy here looking for a btm 25", "dom daddy 25 looking for a btm", `I was born in ${new Date().getFullYear() - 25}`,
+    "F18 dms openn", "F18 dms open helping everyonee", "18mv verse/top lf bottoms wya", "25 bbc looking for bottoms", "25 US bottom, looking to chat"]) {
     const m = message(content);
     await dispatch(m.msg);
     assert.equal(m.count(), 0, content);
     assert.equal(alerts.length, 0, content);
   }
-  const minor = message("16 m looking");
-  await dispatch(minor.msg);
-  assert.equal(minor.count(), 1);
-  assert.equal(alerts.length, 1);
+  const minors = ["16 m looking", "F17 dms open", "17mv verse/top", "17 bbc looking for chat", "17 US bottom, looking to chat",
+    "F18 dms open, but I'm 17 years old"];
+  for (const [i, content] of minors.entries()) {
+    const m = message(content);
+    await dispatch(m.msg);
+    assert.equal(m.count(), 1, content);
+    assert.equal(alerts.length, i + 1, content);
+  }
 });
 
 test("the age requirement applies to attachments, moderators, and edits in watched threads", async () => {
@@ -130,6 +136,8 @@ test("the age requirement applies to attachments, moderators, and edits in watch
   assert.equal(replied, 0);
   assert.equal(alerts.length, 0);
   await client.listeners("messageCreate")[0]({ ...after, content: "25 m" });
+  await client.listeners("messageUpdate")[1]({ ...after, editedTimestamp: 2 },
+    { ...after, content: "F18 dms open", editedTimestamp: 3 });
   assert.equal(deleted, 2);
 });
 
