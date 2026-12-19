@@ -5,14 +5,19 @@ const { createTickets } = require("../../src/features/tickets/tickets");
 
 function fixture() {
   const ids = { guild: "100000000000000001", bot: "100000000000000002", category: "100000000000000003",
-    staff: "100000000000000004", panel: "100000000000000005", user: "100000000000000006", mod: "100000000000000007" };
+    staff: "100000000000000004", panel: "100000000000000005", archive: "100000000000000010", user: "100000000000000006", mod: "100000000000000007" };
   const channels = new Collection(), roles = new Collection([[ids.staff, { id: ids.staff }]]);
   channels.set(ids.category, { id: ids.category, type: ChannelType.GuildCategory });
   let created = [], sent = [], persisted = 0, failWrites = false, time = 1000;
   const panel = { id: ids.panel, type: ChannelType.GuildText,
     send: async (payload) => { sent.push(payload); return { id: "panel-message", delete: async () => {} }; } };
   channels.set(panel.id, panel);
-  const guild = { id: ids.guild, roles: { cache: roles }, channels: {
+  const archive = { id: ids.archive, type: ChannelType.GuildText,
+    permissionsFor: (who) => ({ has: () => who.id !== ids.guild }),
+    send: async () => ({ id: "100000000000000011" }),
+    messages: { fetch: async () => ({ id: "100000000000000011" }) } };
+  channels.set(ids.archive, archive);
+  const guild = { id: ids.guild, name: "Test", roles: { cache: roles, everyone: { id: ids.guild } }, channels: {
     cache: channels, fetch: async (id) => channels.get(id) || null,
     create: async (options) => {
       created.push(options);
@@ -24,10 +29,10 @@ function fixture() {
     },
   } };
   const db = {};
-  const makeManager = () => createTickets({ client: { user: { id: ids.bot } }, getGuild: () => db, now: () => time,
+  const makeManager = () => createTickets({ client: { user: { id: ids.bot }, users: { fetch: async () => ({ send: async () => {} }) } }, getGuild: () => db, now: () => time,
     save: () => {}, durable: async () => { if (failWrites) throw new Error("storage offline"); persisted++; } });
   const manager = makeManager();
-  const cfg = manager.config(ids.guild);
+  const cfg = manager.config(ids.guild); cfg.archiveChannelId = ids.archive;
   cfg.categoryId = ids.category; cfg.staffRoleId = ids.staff;
   function interaction(action, user = ids.user, ticketChannel = false) {
     const result = { replies: [] };
@@ -58,7 +63,7 @@ test("staff activity does not prevent automatic closure after 20 minutes; reopen
   f.advance(1);
   await f.manager.expireUnanswered(f.guild);
   assert.equal(f.cfg.channels[channel.id].status, "closed");
-  assert.deepEqual(channel.overwrite, [f.ids.user, { ViewChannel: false, SendMessages: false }]);
+  assert.deepEqual(channel.overwrite, [f.ids.user, { SendMessages: false }]);
   assert.match(channel.sent.at(-1).content, /closed automatically/);
   await f.manager.run(f.interaction("reopen", f.ids.mod, true));
   f.advance(40 * 60 * 1000);
@@ -127,20 +132,20 @@ test("only staff may claim and reopen; owner may close; deletion requires confir
   assert.match(other.replies[0].content, /Only ticket staff/);
   const claim = f.interaction("claim", f.ids.mod, true); await f.manager.run(claim);
   assert.equal(f.cfg.channels["ticket-channel"].claimedBy, f.ids.mod);
-  await f.manager.run(f.interaction("close", f.ids.user, true));
+  await f.manager.run(f.interaction("confirmclose", f.ids.user, true));
   assert.equal(f.cfg.channels["ticket-channel"].status, "closed");
-  assert.deepEqual(f.channels.get("ticket-channel").overwrite, [f.ids.user, { ViewChannel: false, SendMessages: false }]);
+  assert.deepEqual(f.channels.get("ticket-channel").overwrite, [f.ids.user, { SendMessages: false }]);
   const denied = f.interaction("reopen", f.ids.user, true); await f.manager.run(denied);
   assert.match(denied.replies[0].content, /Only ticket staff/);
   await f.manager.run(f.interaction("reopen", f.ids.mod, true));
   assert.equal(f.cfg.channels["ticket-channel"].status, "open");
-  await f.manager.run(f.interaction("close", f.ids.user, true));
+  await f.manager.run(f.interaction("confirmclose", f.ids.user, true));
   const prompt = f.interaction("delete", f.ids.mod, true); await f.manager.run(prompt);
   assert.ok(f.channels.has("ticket-channel"));
   assert.equal(prompt.replies[0].components[0].toJSON().components[0].custom_id, "ticket:confirmdelete");
   await f.manager.run(f.interaction("confirmdelete", f.ids.mod, true));
   assert.equal(f.channels.has("ticket-channel"), false);
-  assert.equal(f.cfg.channels["ticket-channel"], undefined);
+  assert.equal(f.cfg.channels["ticket-channel"].status, "deleted");
 });
 
 test("a change to the configured staff role affects new tickets only", async () => {
@@ -155,7 +160,7 @@ test("a change to the configured staff role affects new tickets only", async () 
 test("reopen discards a ticket that was deleted manually and refuses uncertain lookups", async () => {
   const f = fixture(); await f.manager.publish(f.guild, f.panel);
   await f.manager.run(f.interaction("open"));
-  await f.manager.run(f.interaction("close", f.ids.user, true));
+  await f.manager.run(f.interaction("confirmclose", f.ids.user, true));
   f.cfg.channels.stale = { ownerId: f.ids.user, status: "open" };
   f.guild.channels.fetch = async () => { throw new Error("network offline"); };
   const retry = f.interaction("reopen", f.ids.mod, true); await f.manager.run(retry);

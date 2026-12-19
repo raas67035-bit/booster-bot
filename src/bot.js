@@ -249,7 +249,7 @@ const PAGES = {
   10: { cat: "Music", rows: musicPages[1] },
   11: { cat: "Music", rows: musicPages[2] },
   16: { cat: "Tickets", rows: [
-    ["ticket", "[setup|status|category|staff|title|description|panel|controls]", "configure tickets with menus (Manage Server)"],
+    ["ticket", "[setup|config|stats|archive|category|staff|title|description|panel|controls]", "configure and manage tickets (Manage Server)"],
   ] },
 };
 // Preserve old component page IDs; only their display order changes.
@@ -1330,12 +1330,29 @@ const serverManager = require("./features/servers/servers").createServerManager(
   client, isOwner: isBotOwner, resolveOwner: resolveOwnerApplication, getDb: () => db, save, durable,
 });
 const tickets = require("./features/tickets/tickets").createTickets({ client, getGuild: G, save, durable });
+const ticketManagement = require("./features/tickets/management").createTicketManagement({ client, tickets, save });
+const ticketFeedback = require("./features/tickets/feedback").createTicketFeedback({ client, tickets, save, getDb: () => db });
+tickets.setFeedback(ticketFeedback);
 const ticketSetup = require("./features/tickets/setup").createTicketSetup({ client, tickets, isOwner: isBotOwner, save });
+const configureTickets = require("./features/tickets/config-command").createConfigCommand({ tickets, save, getChannel, getRole, idOf });
 def("servers", null, (message) => serverManager.open(message));
 
 def("ticket", P.ManageGuild, async (m, a, prefix) => {
   const cfg = tickets.config(m.guild.id), sub = (a[0] || "status").toLowerCase();
   if (sub === "status" || sub === "setup") return m.reply(ticketSetup.panel(m.guild, m.author.id));
+  if (sub === "config") return configureTickets(m, a.slice(1));
+  if (sub === "archive") {
+    try { await tickets.retryArchive(m.guild, m.channel); return ok(m, "ticket transcript saved"); }
+    catch (e) { return err(m, e.message || "couldn't save the transcript"); }
+  }
+  if (sub === "stats") {
+    const stats = require("./features/tickets/feedback").ticketStats(cfg);
+    const minutes = value => value == null ? "n/a" : `${(value / 60000).toFixed(1)} min`;
+    const categories = Object.entries(stats.categories).sort((a, b) => b[1] - a[1]).map(([name, count]) => `${name}: ${count}`).join(" · ") || "none";
+    const agents = Object.entries(stats.agents).map(([id, a]) => `${id}: ${a.assigned} assigned, ${a.closed} closed, rating ${a.averageRating?.toFixed(1) ?? "n/a"}`).join("\n") || "none";
+    return m.reply({ content: `**Ticket statistics**\nOpen: ${stats.open} · Closed/deleted: ${stats.closed}\nAverage first response: ${minutes(stats.averageFirstResponseMs)}\nAverage resolution: ${minutes(stats.averageResolutionMs)}\nCategories: ${categories}\nStaff:\n${agents}`.slice(0, 1900),
+      allowedMentions: { parse: [] } });
+  }
   if (sub === "panel") {
     const channel = a[1] ? getChannel(m, a[1]) : m.channel;
     if (!channel || channel.type !== ChannelType.GuildText) return err(m, "choose a text channel");
@@ -1359,7 +1376,7 @@ def("ticket", P.ManageGuild, async (m, a, prefix) => {
     value = a.slice(1).join(" ").trim();
     if (!value || value.length > (sub === "title" ? 256 : 2000)) return err(m, "enter valid text within the Discord limit");
     key = sub;
-  } else return usage(m, prefix, "ticket [setup|status|category <id>|staff <@role>|title <text>|description <text>|panel [#channel]|controls]");
+  } else return usage(m, prefix, "ticket [setup|status|config|stats|archive|category <id>|staff <@role>|title <text>|description <text>|panel [#channel]|controls]");
   const previous = cfg[key]; cfg[key] = value;
   try { await tickets.persist(); }
   catch (e) { cfg[key] = previous; save(); return err(m, "couldn't save ticket settings"); }
@@ -3928,7 +3945,7 @@ function sweepTickets() {
     for (const guild of client.guilds.cache.values()) {
       if (draining) break;
       if (guild.available !== false && db.guilds[guild.id]?.tickets && !serverManager.isBlacklisted(guild.id))
-        await tickets.expireUnanswered(guild);
+        { await tickets.reconcileDeletes(guild); await tickets.expireUnanswered(guild); await tickets.expireInactive(guild); }
     }
   })().catch(e => console.error("[ticket sweep]", e.code || e.name)).finally(() => { ticketSweep = null; });
 }
@@ -4096,7 +4113,7 @@ client.on("messageCreate", async (m) => {
     return;
   }
   if (serverManager.isBlacklisted(m.guild.id)) return;
-  if (db.guilds[m.guild.id]?.tickets?.channels?.[m.channelId]?.firstMessageDueAt) tickets.onMessage(m);
+  if (db.guilds[m.guild.id]?.tickets?.channels?.[m.channelId]) tickets.onMessage(m);
   const prefix = COMMAND_PREFIX;
   // if the command message was deleted before we answer, still post the answer in the channel
   const _reply = m.reply.bind(m);
@@ -4252,6 +4269,11 @@ client.on("messageUpdate", async (old, message) => {
     await enforceSafety(current, cfg, mode);
   } catch (e) { if (e.code !== 10008) console.error("[antiminor edit]", e.code || e.name); }
 });
+client.on("messageUpdate", (o, n) => {
+  if (n.guild && db.guilds[n.guild.id]?.tickets?.channels?.[n.channelId]) {
+    return tickets.onEdit(o, n).catch(e => console.error("[ticket edit]", e.code || e.name));
+  }
+});
 client.on("messageReactionRemove", (r, u) => {
   if (u.bot || !r.message.guild) return;
   pushSnipe(snipes.react, r.message.channel.id, { emoji: r.emoji.toString(), user: u.username, avatar: u.displayAvatarURL(), url: r.message.url, at: Date.now() });
@@ -4262,10 +4284,12 @@ client.on("interactionCreate", async (i) => {
   try {
     if (i.isChatInputCommand?.()) return;
     if (i.customId?.startsWith("servers:")) return await serverManager.onInteraction(i);
+    if (i.customId?.startsWith("ticketfeedback:")) return await ticketFeedback.run(i);
     if (i.customId?.startsWith("ticketsetup:")) {
       await resolveOwnerApplication();
       return await ticketSetup.run(i);
     }
+    if (i.customId?.startsWith("ticketmanage:")) return await ticketManagement.run(i);
     if (i.customId?.startsWith("ticket:")) return await tickets.run(i);
     if ((i.isButton() && /^(ms|lb|help|am):/.test(i.customId)) ||
         (i.isStringSelectMenu() && i.customId.startsWith("help:"))) await resolveOwnerApplication();
@@ -4353,6 +4377,14 @@ client.on("interactionCreate", async (i) => {
 });
 
 client.on("guildCreate", (guild) => serverManager.leaveIfBlacklisted(guild));
+client.on("channelDelete", channel => {
+  if (channel.guild && db.guilds[channel.guild.id]?.tickets?.channels?.[channel.id])
+    return tickets.onChannelDelete(channel).catch(e => console.error("[ticket channel delete]", e.code || e.name));
+});
+client.on("guildMemberRemove", member => {
+  if (member.guild && db.guilds[member.guild.id]?.tickets)
+    return tickets.onMemberLeave(member).catch(e => console.error("[ticket member leave]", e.code || e.name));
+});
 
 // ---------------------------------------------------------------------
 //  Buttons / menus of command replies (help, leaderboard, modstats) turn grey and stop working after 5 minutes without use
@@ -4425,7 +4457,7 @@ if (IS_ENTRYPOINT) {
     }
     const timer = setInterval(flush, 5000);
     let stopping = false;
-    for(const event of ["messageCreate","guildCreate","guildMemberAdd","guildMemberRemove","guildMemberUpdate","guildMemberAvailable","interactionCreate","messageReactionAdd","messageReactionRemove","voiceStateUpdate","messageDelete","messageUpdate","roleUpdate","roleDelete","guildAuditLogEntryCreate"]){
+    for(const event of ["messageCreate","channelDelete","guildCreate","guildMemberAdd","guildMemberRemove","guildMemberUpdate","guildMemberAvailable","interactionCreate","messageReactionAdd","messageReactionRemove","voiceStateUpdate","messageDelete","messageUpdate","roleUpdate","roleDelete","guildAuditLogEntryCreate"]){
       for(const handler of client.listeners(event)){
         client.off(event,handler);
         client.on(event,(...args)=>{
