@@ -14,6 +14,14 @@ test("all canonical listed commands are documented in help and the database tool
   assert.deepEqual(documented.sort(), [...new Set([...cmds.values()].map((cmd) => cmd.name))].filter((name) => name !== "db").sort());
 });
 
+test("Tickets has a dedicated help category", async () => {
+  let payload;
+  await cmds.get("help").fn({ author: { id: USER }, reply: async (p) => { payload = p; } }, ["Tickets"], ",");
+  assert.equal(payload.files[0].name, "help-16.png");
+  assert.ok(payload.components[0].toJSON().components[0].options.some((o) => o.label === "Tickets"));
+  assert.equal(cmds.get("ticket").perm, P.ManageGuild);
+});
+
 test("General opens first and is first in menu and paging for both audiences", async (t) => {
   const prior = process.env.BOT_OWNER_ID;
   process.env.BOT_OWNER_ID = OWNER;

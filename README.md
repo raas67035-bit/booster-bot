@@ -23,7 +23,29 @@ The default local data file is still `config.json` at the repository root. `CONF
 
 <!-- /coderabbit-ai-generated:v1 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:23b5fea5313a89e7fdef1ffc397045b20d93d476a9c528513dc0ee883cfe32f0 -->
+
+## Tickets
+
+Use `,help Tickets` for the ticket command. A server manager can run `,ticket category <category ID>`, `,ticket staff @role`, and `,ticket panel #channel`. Set the panel text with `,ticket title <text>` and `,ticket description <text>`, then publish a new panel to apply its appearance. The previous panel becomes inactive. `,ticket status` shows the settings.
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:a723deba674884937975d9a18a04cebf6cf0aadb4d9078b0aed944a98c0552d1 -->
+
+Members can open one private ticket at a time. The member, configured staff role, bot and server administrators can access it. Staff can claim a ticket; the member or staff can close it, and staff can reopen or permanently delete a closed ticket after confirmation. Changing the staff role affects new tickets; existing tickets retain the staff role they were created with. If controls cannot be posted, a server manager can run `,ticket controls` inside the ticket channel. The bot needs **Manage Channels**, **View Channel**, **Send Messages**, **Read Message History**, and permission to send embeds in the panel channel. Keep one bot replica.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+### Ticket dashboard
+
+Create a Discord application OAuth2 redirect URI ending in `/tickets/callback`. Set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `TICKET_DASHBOARD_URL` on the bot service. The URL must be the public HTTPS origin, without a path (HTTP is accepted only for localhost testing). Open `<origin>/tickets`, sign in with Discord, choose a server where you have **Manage Server** or **Administrator**, then choose the ticket category, staff role and panel channel. Save settings or save and publish the panel. The dashboard uses the bot's existing HTTP port and the configured bot database. Sessions are held in memory and expire after at most eight hours or a restart. The dashboard does not provide transcripts.
+
 ## Music
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated:v1 -->
 
