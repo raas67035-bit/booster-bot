@@ -28,7 +28,7 @@ function fixture() {
       values: value ? [value] : [], isButton: () => type === "button", isModalSubmit: () => type === "modal",
       isChannelSelectMenu: () => type === "channel", isRoleSelectMenu: () => type === "role",
       reply: async (payload) => result.responses.push(payload), deferUpdate: async () => { result.deferred = true; },
-      editReply: async (payload) => result.updates.push(payload), showModal: async (form) => { result.modal = form.toJSON(); },
+      editReply: async (payload) => result.updates.push(payload), update: async (payload) => result.updates.push(payload), showModal: async (form) => { result.modal = form.toJSON(); },
       fields: { getTextInputValue: (name) => ({ title: "  New support  ", description: "  Tell us how we can help  " })[name] },
     });
     return result;
@@ -45,7 +45,7 @@ test("setup exposes native category, role and channel menus and preserves a publ
   assert.deepEqual(components[0][0].channel_types, [ChannelType.GuildCategory]);
   assert.equal(components[1][0].type, ComponentType.RoleSelect);
   assert.deepEqual(components[2][0].channel_types, [ChannelType.GuildText]);
-  assert.deepEqual(components[3].map((c) => c.label), ["Edit panel text", "Publish panel", "Refresh"]);
+  assert.deepEqual(components[3].map((c) => c.label), ["Edit panel text", "Publish panel", "Advanced", "Refresh"]);
   assert.equal(payload.embeds[0].fields[2].value, `<#${f.ids.channel}>`);
 });
 
@@ -64,7 +64,7 @@ test("configuration menus save settings and publishing activates the selected ch
   assert.equal(f.cfg.panelMessageId, "100000000000000009");
   assert.equal(f.cfg.panelChannelId, f.ids.channel);
   assert.match(i.updates[0].content, /published/);
-  assert.equal(f.sent[0].components[0].toJSON().components[0].custom_id, "ticket:open");
+  assert.equal(f.sent[0].components[0].toJSON().components[0].custom_id, "ticket:category");
 });
 
 test("only the owner with current permission can use a bot-authored setup panel", async () => {
@@ -128,4 +128,22 @@ test("concurrent changes receive a retry response", async () => {
   release(); await first;
   assert.equal(f.cfg.categoryId, f.ids.category);
   assert.equal(f.cfg.staffRoleId, null);
+});
+
+test("advanced setup saves per-category questions and invalidates older forms", async () => {
+  const f = fixture();
+  const choose = f.interaction("profile", "select", "bug");
+  choose.isStringSelectMenu = () => true;
+  await f.setup.run(choose);
+  assert.match(choose.updates[0].embeds[0].title, /Bug/);
+  const edit = f.interaction("questions", "button");
+  edit.customId += ":bug";
+  await f.setup.run(edit);
+  assert.match(edit.modal.custom_id, /questionsSave/);
+  const submit = f.interaction("questionsSave", "modal");
+  submit.customId += ":bug";
+  submit.fields.getTextInputValue = () => "What happened?\nSteps to reproduce?";
+  await f.setup.run(submit);
+  assert.deepEqual(f.cfg.profiles.bug.questions, ["What happened?", "Steps to reproduce?"]);
+  assert.equal(f.cfg.profiles.bug.revision, 1);
 });

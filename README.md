@@ -27,7 +27,15 @@ The default local data file is still `config.json` at the repository root. `CONF
 
 <!-- coderabbit-ai-generated-section:v1:23b5fea5313a89e7fdef1ffc397045b20d93d476a9c528513dc0ee883cfe32f0 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:2e3c3de19fe7f9b0f66453d12b22ec50cd9273e7014ebb36e80802788893c9c1 -->
+
 ## Tickets
+
+See the [ticket system guide](docs/ticket-system.md) for advanced setup, transcripts, staff actions and operational limits.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated:v1 -->
 
@@ -41,7 +49,13 @@ Use `,ticket` or `,ticket setup` to open the interactive setup. Choose the ticke
 
 <!-- coderabbit-ai-generated-section:v1:a723deba674884937975d9a18a04cebf6cf0aadb4d9078b0aed944a98c0552d1 -->
 
-Members can open one private ticket at a time. The member, configured staff role, bot and server administrators can access it. Staff can claim a ticket; the member or staff can close it, and staff can reopen or permanently delete a closed ticket after confirmation. Changing the staff role affects new tickets; existing tickets retain the staff role they were created with. If controls cannot be posted, a server manager can run `,ticket controls` inside the ticket channel. The bot needs **Manage Channels**, **View Channel**, **Send Messages**, **Read Message History**, and permission to send embeds in the panel channel. Keep one bot replica.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:1a4b1ba0d31ab0b1594abcf1f7e433b001de5b9d6258c59e7f8514687a0883a4 -->
+
+Members can open one private ticket at a time by default; server managers can change the limit. The member, configured staff role, bot and server administrators can access it. Staff can claim, manage or reopen a ticket; the member or staff can close it with confirmation. Deletion requires a saved transcript. Changing the default staff role affects new tickets; moving an existing ticket can change its staff role. If controls cannot be posted, a server manager can run `,ticket controls` inside the ticket channel. The bot needs **Manage Channels**, **View Channel**, **Send Messages**, **Read Message History**, **Attach Files**, and permission to send embeds. Keep one bot replica.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
@@ -49,7 +63,13 @@ Members can open one private ticket at a time. The member, configured staff role
 
 <!-- coderabbit-ai-generated-section:v1:0e28bdfbcd0f1aa5b8559a8a2b69302792dc84ae9859580ee5910c1cd0ce0192 -->
 
-New tickets close automatically if the creator has not posted a first message within 20 minutes. Once the creator posts, the ticket stays open until someone closes it. Staff messages do not count. The bot checks the ticket history before closing, including messages sent while it was offline. Existing tickets and tickets reopened by staff have no automatic closure timer.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:0b3934dd74a2aaf2e921e49f6568b6300626ffb0967f2d9dbdfbb3818432b767 -->
+
+New tickets close automatically if the creator has not posted a first message within 20 minutes. The first message permanently cancels that timer; staff messages do not count. The bot checks ticket history before closing, including activity during downtime. An additional inactivity timer with advance warning is available but disabled by default; it applies only if a server manager enables it. Existing and reopened tickets have no initial 20-minute timer.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
