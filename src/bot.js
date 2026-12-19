@@ -1153,6 +1153,24 @@ function minorNorm(text) {
     .replace(/<a?:\w+:\d+>|<[@#][!&]?\d+>/g, " ").replace(/https?:\/\/\S+/g, " ").replace(/\s+/g, " ").toLowerCase();
 }
 
+// Compact introductions need a profile cue so model numbers, counts and
+// measurements don't satisfy the age requirement on their own.
+const profileAge = "(120|1[01]\\d|[1-9]\\d?)";
+const profileRole = "(?:bottom|btm|bttm|top|vers|verse|switch|dom|sub)";
+const profileCue = "(?:" + profileRole + "|dms?|hmu|lf|looking|lookin|seeking)\\b";
+const compactProfiles = [
+  new RegExp("^\\W{0,8}f" + profileAge + "\\s+" + profileCue),
+  new RegExp("^\\W{0,8}" + profileAge + "[mf]v\\s+" + profileCue),
+  new RegExp("^\\W{0,8}" + profileAge + "\\s+(?:us\\s+" + profileRole + "\\b|bbc\\s+" + profileCue + ")"),
+];
+function compactProfileAge(normalized) {
+  for (const pattern of compactProfiles) {
+    const match = pattern.exec(normalized);
+    if (match) return Number(match[1]);
+  }
+  return null;
+}
+
 function minorCheck(text, dbg) {
   text = String(text).replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/^\s*>.*$/gm, " ");
   const t = minorNorm(text).replace(/[’‘]/g, "'");
@@ -1255,6 +1273,8 @@ function minorCheck(text, dbg) {
     const lead = /^\W*$/.test(pre) && /^\s*(?:$|[|,.!~\-:]|(?:m|f|male|female|boy|guy)\b)/.test(rest);
     if (self || yo || lead) add(WDN[r[1].slice(0, 2)], "coded");
   }
+  const compactAge = compactProfileAge(t);
+  if (compactAge !== null && compactAge < 18) ages.push({ n: compactAge, kind: "intro" });
   const minors = ages.filter((x) => x.n <= 17);
   if (!minors.length) return null;
   const adultSelf = ages.some((x) => x.n >= 18 && x.kind === "self") || /\b(?:1[89]|[2-9]\d)\s*\+/.test(t);
@@ -1270,6 +1290,7 @@ function hasDeclaredAge(text, minorReason) {
   if (minorReason?.startsWith("age ")) return true;
   const cleaned = String(text || "").replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/^\s*>.*$/gm, " ");
   const t = minorNorm(cleaned).replace(/[’‘]/g, "'");
+  if (compactProfileAge(t) !== null) return true;
   const age = "(?:1(?:[01][0-9]|20)|[1-9]\\d?)"; // 1–120
   const unit = "(?!\\s*(?:(?:cm|kg|lbs?|pounds?|inch(?:es)?|ft|feet|mins?|minutes?|hours?|hrs?|days?|weeks?|months?|years?\\b(?!\\s*old\\b)|yrs?\\b(?!\\s*old\\b)|gb|tb|mb|kb|fps|hz|mph|km|mm|degrees?|points?|places?|goals?|screens?|steps?)\\b|%))";
   const self = new RegExp("\\b(?:i'?m|im|i am|iam|my age is|aged?|age is|age:|i just turned|just turned|turning|ho)\\s*:?\\s*(" + age + ")(?![\\d.,:/-]\\s*\\d)\\b" + unit, "g");
@@ -3938,7 +3959,12 @@ async function enforceSafety(m, cfg, mode) {
   if (m.id) safetyRemovals.add(m.id);
   try {
     let removal = "";
-    try { await m.delete(); }
+    try {
+      await m.delete();
+      // Keep silent removals out of Discord chat while leaving a trace for operators.
+      const reason = !hasAge ? "missing-age" : why ? "minor" : "media-only";
+      console.info(`[antiminor] removed message=${m.id} guild=${m.guild.id} channel=${m.channel.id} reason=${reason}`);
+    }
     catch (e) {
       if (e.code !== 10008) {
         removal = `⚠️ Couldn't remove the message in <#${m.channel.id}>. Check my Manage Messages permission.`;

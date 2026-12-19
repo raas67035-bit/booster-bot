@@ -202,6 +202,18 @@ Existing installations continue periodic role reconciliation until explicitly op
 - Commands that change moderation or XP accept a mention, ID, or exact unambiguous member name. Ordinary members can view their own warnings with `,warnings`; staff can view other warnings. Moderation notifications are attempted only after the action succeeds; delivery may fail after a member leaves the server.
 - `,setbotpfp` and `,setbotbanner` accept a Discord attachment or a direct HTTPS link on an approved Discord CDN host (up to 8 MiB).
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:ad67016dd9e603b79148ae215316e5c3a4c36f35a5136457bc20f044974e1e5e -->
+
+### Diagnose an Anti-minor deletion
+
+Run `,antiminor status` to check whether the channel or its parent is watched or media-only. From a different channel, run `,antiminor test <text>` to check how the bot reads the age. The test checks text only; it cannot tell whether a post meets the media-only rule. Watched and media-only channels still require an age on every post. Compact introductions such as `F18 dms open` and `18mv verse/top` count as declarations.
+
+The bot's application logs record successful removals by message, guild and channel ID, with a reason: `missing-age`, `minor` or `media-only`. The application log line omits the message text. A separate bot's deletion log can show that a message disappeared without identifying which bot or rule removed it.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
 ### XP, rewards and rankings
 
 `,resetxp all` previews the reset. Use the one-time confirmation code within 60 seconds. The bot must send an XP CSV backup by DM before clearing XP. Reward cleanup is saved alongside the reset and retried for uncached members by the reward reconciliation job.
