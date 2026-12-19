@@ -248,6 +248,9 @@ const PAGES = {
   9: { cat: "Music", rows: musicPages[0] },
   10: { cat: "Music", rows: musicPages[1] },
   11: { cat: "Music", rows: musicPages[2] },
+  16: { cat: "Tickets", rows: [
+    ["ticket", "[status|category|staff|title|description|panel|controls]", "configure the support ticket panel (Manage Server)"],
+  ] },
 };
 // Preserve old component page IDs; only their display order changes.
 const VALID_PAGES = [GENERAL_PAGE, ...Object.keys(PAGES).map(Number).filter((page) => page !== GENERAL_PAGE).sort((a, b) => a - b)];
@@ -1326,7 +1329,49 @@ registerMusic(client, { def, card, err, usage, isBotOwner });
 const serverManager = require("./features/servers/servers").createServerManager({
   client, isOwner: isBotOwner, resolveOwner: resolveOwnerApplication, getDb: () => db, save, durable,
 });
+const tickets = require("./features/tickets/tickets").createTickets({ client, getGuild: G, save, durable });
 def("servers", null, (message) => serverManager.open(message));
+
+def("ticket", P.ManageGuild, async (m, a, prefix) => {
+  const cfg = tickets.config(m.guild.id), sub = (a[0] || "status").toLowerCase();
+  if (sub === "status") return m.reply({ content: [
+    "**Ticket configuration**",
+    `Category: ${cfg.categoryId ? `<#${cfg.categoryId}>` : "not set"}`,
+    `Staff role: ${cfg.staffRoleId ? `<@&${cfg.staffRoleId}>` : "not set"}`,
+    `Panel: ${cfg.panelChannelId ? `<#${cfg.panelChannelId}>` : "not published"}`,
+    `Title: ${cfg.title}\nDescription: ${cfg.description}`,
+    `Use ${prefix}help Tickets for setup.`,
+    ...(process.env.TICKET_DASHBOARD_URL ? [`Dashboard: ${process.env.TICKET_DASHBOARD_URL.replace(/\/$/, "")}/tickets`] : []),
+  ].join("\n"), allowedMentions: { parse: [] } });
+  if (sub === "panel") {
+    const channel = a[1] ? getChannel(m, a[1]) : m.channel;
+    if (!channel || channel.type !== ChannelType.GuildText) return err(m, "choose a text channel");
+    try { await tickets.publish(m.guild, channel); return ok(m, `ticket panel published in ${channel}`); }
+    catch (e) { console.error("[ticket panel]", e.code || e.name); return err(m, e.message || "couldn't publish ticket panel"); }
+  }
+  if (sub === "controls") {
+    try { await tickets.postControls(m.guild, m.channel); return ok(m, "ticket controls posted"); }
+    catch (e) { return err(m, e.message || "couldn't post controls"); }
+  }
+  let key, value;
+  if (sub === "category") {
+    const category = getChannel(m, a[1]);
+    if (!category || category.type !== ChannelType.GuildCategory) return err(m, "choose a category by ID");
+    key = "categoryId"; value = category.id;
+  } else if (sub === "staff") {
+    const role = getRole(m, a[1]);
+    if (!role || role.id === m.guild.id) return err(m, "choose a staff role other than @everyone");
+    key = "staffRoleId"; value = role.id;
+  } else if (sub === "title" || sub === "description") {
+    value = a.slice(1).join(" ").trim();
+    if (!value || value.length > (sub === "title" ? 256 : 2000)) return err(m, "enter valid text within the Discord limit");
+    key = sub;
+  } else return usage(m, prefix, "ticket [status|category <id>|staff <@role>|title <text>|description <text>|panel [#channel]|controls]");
+  const previous = cfg[key]; cfg[key] = value;
+  try { await tickets.persist(); }
+  catch (e) { cfg[key] = previous; save(); return err(m, "couldn't save ticket settings"); }
+  return ok(m, "ticket setting saved. Publish a new panel with `" + prefix + "ticket panel` to apply its appearance.");
+});
 
 function commandCard(m, p, cat, row) {
   const [name, args, desc] = row;
@@ -4211,6 +4256,7 @@ client.on("interactionCreate", async (i) => {
   try {
     if (i.isChatInputCommand?.()) return;
     if (i.customId?.startsWith("servers:")) return await serverManager.onInteraction(i);
+    if (i.customId?.startsWith("ticket:")) return await tickets.run(i);
     if ((i.isButton() && /^(ms|lb|help|am):/.test(i.customId)) ||
         (i.isStringSelectMenu() && i.customId.startsWith("help:"))) await resolveOwnerApplication();
     // an old menu (e.g. the bot restarted meanwhile) is switched off; a used one stays alive 5 more minutes
@@ -4392,7 +4438,17 @@ if (IS_ENTRYPOINT) {
       await postgres?.close();
       process.exit(saved ? 0 : 1);
     });
-    require("http").createServer((q, r) => { r.writeHead(200); r.end("ok"); }).listen(process.env.PORT || 3000);
+    const ticketDashboard = require("./features/tickets/dashboard").createDashboard({
+      client, tickets, clientId: process.env.DISCORD_CLIENT_ID, clientSecret: process.env.DISCORD_CLIENT_SECRET,
+      baseUrl: process.env.TICKET_DASHBOARD_URL,
+    });
+    require("http").createServer(async (q, r) => {
+      if (ticketDashboard && await ticketDashboard.handle(q, r)) return;
+      if (q.url?.split("?")[0] === "/tickets" || q.url?.startsWith("/tickets/")) {
+        r.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" }); r.end("Ticket dashboard is not configured."); return;
+      }
+      r.writeHead(200); r.end("ok");
+    }).listen(process.env.PORT || 3000);
     await client.login(process.env.TOKEN);
   }
   start().catch((e) => { console.error("[startup]", e.code || e.name); process.exit(1); });
