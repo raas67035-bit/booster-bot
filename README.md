@@ -39,9 +39,13 @@ Members can open one private ticket at a time. The member, configured staff role
 
 <!-- /coderabbit-ai-generated:v1 -->
 
-### Ticket dashboard
+<!-- coderabbit-ai-generated:v1 -->
 
-Create a Discord application OAuth2 redirect URI ending in `/tickets/callback`. Set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `TICKET_DASHBOARD_URL` on the bot service. The URL must be the public HTTPS origin, without a path (HTTP is accepted only for localhost testing). Open `<origin>/tickets`, sign in with Discord, choose a server where you have **Manage Server** or **Administrator**, then choose the ticket category, staff role and panel channel. Save settings or save and publish the panel. The dashboard uses the bot's existing HTTP port and the configured bot database. Sessions are held in memory and expire after at most eight hours or a restart. The dashboard does not provide transcripts.
+<!-- coderabbit-ai-generated-section:v1:0e28bdfbcd0f1aa5b8559a8a2b69302792dc84ae9859580ee5910c1cd0ce0192 -->
+
+New tickets close automatically if the creator has not posted a first message within 20 minutes. Once the creator posts, the ticket stays open until someone closes it. Staff messages do not count. The bot checks the ticket history before closing, including messages sent while it was offline. Existing tickets and tickets reopened by staff have no automatic closure timer.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Music
 

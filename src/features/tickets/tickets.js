@@ -1,6 +1,7 @@
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits: P } = require("discord.js");
 
 const noMentions = { parse: [] };
+const FIRST_MESSAGE_TIMEOUT_MS = 20 * 60 * 1000;
 const reply = (content) => ({ content, flags: 64, allowedMentions: noMentions });
 const buttons = (...items) => new ActionRowBuilder().addComponents(items.map(([id, label, style]) =>
   new ButtonBuilder().setCustomId("ticket:" + id).setLabel(label).setStyle(style)));
@@ -14,7 +15,7 @@ const stateFor = (guild) => (guild.tickets ||= {
   title: "Support", description: "Press the button below to open a private ticket.", next: 1, channels: {},
 });
 
-function createTickets({ getGuild, save, durable, client }) {
+function createTickets({ getGuild, save, durable, client, now = Date.now }) {
   const pending = new Set();
   const config = (id) => {
     const state = stateFor(getGuild(id));
@@ -49,6 +50,54 @@ function createTickets({ getGuild, save, durable, client }) {
     if (!ticket) throw new Error("This channel is not a registered ticket.");
     await channel.send({ content: ticket.status === "closed" ? "Ticket closed." : "Ticket open.",
       components: controls(ticket.status === "closed"), allowedMentions: noMentions });
+  }
+
+  function onMessage(message) {
+    const ticket = getGuild(message.guild.id).tickets?.channels?.[message.channelId];
+    if (ticket?.status === "open" && ticket.firstMessageDueAt && message.author.id === ticket.ownerId &&
+        !message.author.bot && !message.webhookId && !message.system) {
+      delete ticket.firstMessageDueAt;
+      save();
+    }
+  }
+
+  async function expireUnanswered(guild) {
+    const entries = getGuild(guild.id).tickets?.channels;
+    const key = guild.id + ":mutation";
+    for (const [id, ticket] of Object.entries(entries || {})) {
+      const due = () => ticket.status === "open" && ticket.firstMessageDueAt > 0 && ticket.firstMessageDueAt <= now();
+      if (!due() || pending.has(key)) continue;
+      pending.add(key);
+      try {
+        const channel = await guild.channels.fetch(id);
+        if (channel?.type !== ChannelType.GuildText ||
+            !channel.permissionsFor(client.user)?.has([P.ViewChannel, P.ReadMessageHistory])) continue;
+        // Recover owner messages sent while the bot was offline. Fail open if history cannot be read.
+        let before;
+        while (due()) {
+          const messages = await channel.messages.fetch({ limit: 100, before, cache: false });
+          if (messages.some((m) => m.author.id === ticket.ownerId && !m.author.bot && !m.webhookId && !m.system)) {
+            delete ticket.firstMessageDueAt;
+            await persist();
+            break;
+          }
+          if (messages.size < 100) break;
+          before = messages.reduce((oldest, m) => oldest === undefined || BigInt(m.id) < BigInt(oldest) ? m.id : oldest, undefined);
+        }
+        if (!due()) continue;
+        await channel.permissionOverwrites.edit(ticket.ownerId, { ViewChannel: false, SendMessages: false });
+        const restore = () => channel.permissionOverwrites.edit(ticket.ownerId, { ViewChannel: true, SendMessages: true });
+        if (!due()) { await restore(); continue; }
+        ticket.status = "closed";
+        try { await persist(); }
+        catch (e) { ticket.status = "open"; save(); await restore(); throw e; }
+        await channel.send({ content: "Ticket closed automatically: the creator did not send a first message within 20 minutes.",
+          components: controls(true), allowedMentions: noMentions });
+      } catch (e) {
+        if (e.code === 10003) { delete entries[id]; save(); }
+        else console.error("[ticket inactivity]", id, e.code || e.name);
+      } finally { pending.delete(key); }
+    }
   }
 
   async function run(i) {
@@ -91,7 +140,8 @@ function createTickets({ getGuild, save, durable, client }) {
           reason: "Private support ticket",
         });
         const number = cfg.next || 1;
-        cfg.channels[channel.id] = { ownerId: i.user.id, staffRoleId: role.id, status: "open", claimedBy: null, number };
+        cfg.channels[channel.id] = { ownerId: i.user.id, staffRoleId: role.id, status: "open", claimedBy: null, number,
+          firstMessageDueAt: now() + FIRST_MESSAGE_TIMEOUT_MS };
         cfg.next = number + 1;
         try { await persist(); }
         catch (error) {
@@ -100,7 +150,7 @@ function createTickets({ getGuild, save, durable, client }) {
           throw error;
         }
         try {
-          await channel.send({ content: `<@${i.user.id}> Your ticket is open. Staff will be with you shortly.`,
+          await channel.send({ content: `<@${i.user.id}> Your ticket is open. Send your first message within 20 minutes to keep it open.`,
             components: controls(false), allowedMentions: { parse: [], users: [i.user.id] } });
         } catch (e) {
           console.error("[ticket welcome]", channel.id, e.code || e.name);
@@ -168,9 +218,13 @@ function createTickets({ getGuild, save, durable, client }) {
       }
       await i.channel.permissionOverwrites.edit(entry.ownerId, { ViewChannel: !closing, SendMessages: !closing });
       const old = entry.status; entry.status = closing ? "closed" : "open";
+      const previousDeadline = entry.firstMessageDueAt;
+      if (!closing) delete entry.firstMessageDueAt;
       try { await persist(); }
       catch (e) {
-        entry.status = old; save();
+        entry.status = old;
+        if (!closing && previousDeadline) entry.firstMessageDueAt = previousDeadline;
+        save();
         await i.channel.permissionOverwrites.edit(entry.ownerId, { ViewChannel: closing, SendMessages: closing }).catch(() => {});
         throw e;
       }
@@ -188,6 +242,6 @@ function createTickets({ getGuild, save, durable, client }) {
     } finally { pending.delete(key); }
     return true;
   }
-  return { config, persist, publish, postControls, run };
+  return { config, persist, publish, postControls, run, onMessage, expireUnanswered };
 }
 module.exports = { createTickets };

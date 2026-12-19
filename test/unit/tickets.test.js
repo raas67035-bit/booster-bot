@@ -8,7 +8,7 @@ function fixture() {
     staff: "100000000000000004", panel: "100000000000000005", user: "100000000000000006", mod: "100000000000000007" };
   const channels = new Collection(), roles = new Collection([[ids.staff, { id: ids.staff }]]);
   channels.set(ids.category, { id: ids.category, type: ChannelType.GuildCategory });
-  let created = [], sent = [], persisted = 0, failWrites = false;
+  let created = [], sent = [], persisted = 0, failWrites = false, time = 1000;
   const panel = { id: ids.panel, type: ChannelType.GuildText,
     send: async (payload) => { sent.push(payload); return { id: "panel-message", delete: async () => {} }; } };
   channels.set(panel.id, panel);
@@ -16,15 +16,17 @@ function fixture() {
     cache: channels, fetch: async (id) => channels.get(id) || null,
     create: async (options) => {
       created.push(options);
-      const channel = { id: "ticket-channel", sent: [], permissionOverwrites: { edit: async (...args) => { channel.overwrite = args; } },
+      const channel = { id: "ticket-channel", type: ChannelType.GuildText, sent: [], permissionsFor: () => ({ has: () => true }),
+        messages: { fetch: async () => new Collection() }, permissionOverwrites: { edit: async (...args) => { channel.overwrite = args; } },
         send: async (payload) => { channel.sent.push(payload); }, delete: async () => channels.delete(channel.id) };
       channels.set(channel.id, channel);
       return channel;
     },
   } };
   const db = {};
-  const manager = createTickets({ client: { user: { id: ids.bot } }, getGuild: () => db,
+  const makeManager = () => createTickets({ client: { user: { id: ids.bot } }, getGuild: () => db, now: () => time,
     save: () => {}, durable: async () => { if (failWrites) throw new Error("storage offline"); persisted++; } });
+  const manager = makeManager();
   const cfg = manager.config(ids.guild);
   cfg.categoryId = ids.category; cfg.staffRoleId = ids.staff;
   function interaction(action, user = ids.user, ticketChannel = false) {
@@ -42,8 +44,53 @@ function fixture() {
     return result;
   }
   return { ids, guild, panel, manager, cfg, interaction, created, sent, channels, get persisted() { return persisted; },
-    failWrites: (value) => { failWrites = value; } };
+    failWrites: (value) => { failWrites = value; }, makeManager, advance: (ms) => { time += ms; } };
 }
+
+test("staff activity does not prevent automatic closure after 20 minutes; reopening has no timer", async () => {
+  const f = fixture(); await f.manager.publish(f.guild, f.panel);
+  await f.manager.run(f.interaction("open"));
+  const channel = f.channels.get("ticket-channel");
+  f.manager.onMessage({ guild: f.guild, channelId: channel.id, author: { id: f.ids.mod } });
+  f.advance(20 * 60 * 1000 - 1);
+  await f.manager.expireUnanswered(f.guild);
+  assert.equal(f.cfg.channels[channel.id].status, "open");
+  f.advance(1);
+  await f.manager.expireUnanswered(f.guild);
+  assert.equal(f.cfg.channels[channel.id].status, "closed");
+  assert.deepEqual(channel.overwrite, [f.ids.user, { ViewChannel: false, SendMessages: false }]);
+  assert.match(channel.sent.at(-1).content, /closed automatically/);
+  await f.manager.run(f.interaction("reopen", f.ids.mod, true));
+  f.advance(40 * 60 * 1000);
+  await f.manager.expireUnanswered(f.guild);
+  assert.equal(f.cfg.channels[channel.id].status, "open");
+});
+
+test("the first creator message permanently cancels the initial timeout", async () => {
+  const f = fixture(); await f.manager.publish(f.guild, f.panel);
+  await f.manager.run(f.interaction("open"));
+  f.advance(19 * 60 * 1000);
+  f.manager.onMessage({ guild: f.guild, channelId: "ticket-channel", author: { id: f.ids.user } });
+  f.advance(48 * 60 * 60 * 1000);
+  const restarted = f.makeManager();
+  await restarted.expireUnanswered(f.guild);
+  assert.equal(f.cfg.channels["ticket-channel"].status, "open");
+});
+
+test("the expiry sweep defers on history errors and recovers a message sent during downtime", async () => {
+  const f = fixture(); await f.manager.publish(f.guild, f.panel);
+  await f.manager.run(f.interaction("open"));
+  const channel = f.channels.get("ticket-channel");
+  channel.messages.fetch = async () => { throw new Error("unavailable"); };
+  f.advance(20 * 60 * 1000);
+  const restarted = f.makeManager();
+  await restarted.expireUnanswered(f.guild);
+  assert.equal(f.cfg.channels[channel.id].status, "open");
+  channel.messages.fetch = async () => new Collection([["message", { author: { id: f.ids.user } }]]);
+  await restarted.expireUnanswered(f.guild);
+  assert.equal(channel.overwrite, undefined);
+  assert.equal(f.cfg.channels[channel.id].firstMessageDueAt, undefined);
+});
 
 test("panel requires private category and staff and makes older panels inactive", async () => {
   const f = fixture();
