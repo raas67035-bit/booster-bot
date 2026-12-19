@@ -1341,7 +1341,6 @@ def("ticket", P.ManageGuild, async (m, a, prefix) => {
     `Panel: ${cfg.panelChannelId ? `<#${cfg.panelChannelId}>` : "not published"}`,
     `Title: ${cfg.title}\nDescription: ${cfg.description}`,
     `Use ${prefix}help Tickets for setup.`,
-    ...(process.env.TICKET_DASHBOARD_URL ? [`Dashboard: ${process.env.TICKET_DASHBOARD_URL.replace(/\/$/, "")}/tickets`] : []),
   ].join("\n"), allowedMentions: { parse: [] } });
   if (sub === "panel") {
     const channel = a[1] ? getChannel(m, a[1]) : m.channel;
@@ -3928,6 +3927,17 @@ function reconcileRewards(guild){
   rewardRuns.set(guild.id,job);return job;
 }
 const rewardTick=()=>Promise.allSettled([...client.guilds.cache.values()].filter(g=>g.available!==false).map(reconcileRewards));
+let ticketSweep;
+function sweepTickets() {
+  if (draining || ticketSweep) return;
+  ticketSweep = (async () => {
+    for (const guild of client.guilds.cache.values()) {
+      if (draining) break;
+      if (guild.available !== false && db.guilds[guild.id]?.tickets && !serverManager.isBlacklisted(guild.id))
+        await tickets.expireUnanswered(guild);
+    }
+  })().catch(e => console.error("[ticket sweep]", e.code || e.name)).finally(() => { ticketSweep = null; });
+}
 client.on("roleUpdate",(_,role)=>{if(role.guild)reconcileRewards(role.guild).catch(()=>{});});
 client.on("roleDelete",role=>{if(role.guild)reconcileRewards(role.guild).catch(()=>{});});
 client.once(Events.ClientReady, () => {
@@ -3946,6 +3956,7 @@ client.once(Events.ClientReady, () => {
       .catch(e=>console.error("[voice XP]",e.code||e.name)).finally(()=>{voiceWork=null;});
   },15000).unref();
   tick(); rewardTick(); setInterval(rewardTick,300000).unref();
+  sweepTickets(); setInterval(sweepTickets, 5000).unref();
   setInterval(tick, BOOSTER_INTERVAL_MS).unref();
 });
 
@@ -4091,6 +4102,7 @@ client.on("messageCreate", async (m) => {
     return;
   }
   if (serverManager.isBlacklisted(m.guild.id)) return;
+  if (db.guilds[m.guild.id]?.tickets?.channels?.[m.channelId]?.firstMessageDueAt) tickets.onMessage(m);
   const prefix = COMMAND_PREFIX;
   // if the command message was deleted before we answer, still post the answer in the channel
   const _reply = m.reply.bind(m);
@@ -4429,7 +4441,7 @@ if (IS_ENTRYPOINT) {
       if (stopping) return;
       stopping = draining = true;
       clearInterval(timer);
-      await Promise.allSettled([voiceWork,...inflight.keys(),...xpJobs.values(),...rewardMemberJobs.values(),...levelAnnouncementJobs.values(),...boostUpdates.values()]);
+      await Promise.allSettled([voiceWork,ticketSweep,...inflight.keys(),...xpJobs.values(),...rewardMemberJobs.values(),...levelAnnouncementJobs.values(),...boostUpdates.values()]);
       while(boosterJobs.size||rosterRuns.size||rewardRuns.size) await new Promise(r=>setTimeout(r,50));
       await client.destroy();
       await dbTail;
@@ -4438,15 +4450,8 @@ if (IS_ENTRYPOINT) {
       await postgres?.close();
       process.exit(saved ? 0 : 1);
     });
-    const ticketDashboard = require("./features/tickets/dashboard").createDashboard({
-      client, tickets, clientId: process.env.DISCORD_CLIENT_ID, clientSecret: process.env.DISCORD_CLIENT_SECRET,
-      baseUrl: process.env.TICKET_DASHBOARD_URL,
-    });
-    require("http").createServer(async (q, r) => {
-      if (ticketDashboard && await ticketDashboard.handle(q, r)) return;
-      if (q.url?.split("?")[0] === "/tickets" || q.url?.startsWith("/tickets/")) {
-        r.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" }); r.end("Ticket dashboard is not configured."); return;
-      }
+    require("http").createServer((q, r) => {
+      if (q.url?.split("?")[0] !== "/") { r.writeHead(404); r.end("Not found"); return; }
       r.writeHead(200); r.end("ok");
     }).listen(process.env.PORT || 3000);
     await client.login(process.env.TOKEN);
