@@ -249,7 +249,7 @@ const PAGES = {
   10: { cat: "Music", rows: musicPages[1] },
   11: { cat: "Music", rows: musicPages[2] },
   16: { cat: "Tickets", rows: [
-    ["ticket", "[status|category|staff|title|description|panel|controls]", "configure the support ticket panel (Manage Server)"],
+    ["ticket", "[setup|status|category|staff|title|description|panel|controls]", "configure tickets with menus (Manage Server)"],
   ] },
 };
 // Preserve old component page IDs; only their display order changes.
@@ -1330,18 +1330,12 @@ const serverManager = require("./features/servers/servers").createServerManager(
   client, isOwner: isBotOwner, resolveOwner: resolveOwnerApplication, getDb: () => db, save, durable,
 });
 const tickets = require("./features/tickets/tickets").createTickets({ client, getGuild: G, save, durable });
+const ticketSetup = require("./features/tickets/setup").createTicketSetup({ client, tickets, isOwner: isBotOwner, save });
 def("servers", null, (message) => serverManager.open(message));
 
 def("ticket", P.ManageGuild, async (m, a, prefix) => {
   const cfg = tickets.config(m.guild.id), sub = (a[0] || "status").toLowerCase();
-  if (sub === "status") return m.reply({ content: [
-    "**Ticket configuration**",
-    `Category: ${cfg.categoryId ? `<#${cfg.categoryId}>` : "not set"}`,
-    `Staff role: ${cfg.staffRoleId ? `<@&${cfg.staffRoleId}>` : "not set"}`,
-    `Panel: ${cfg.panelChannelId ? `<#${cfg.panelChannelId}>` : "not published"}`,
-    `Title: ${cfg.title}\nDescription: ${cfg.description}`,
-    `Use ${prefix}help Tickets for setup.`,
-  ].join("\n"), allowedMentions: { parse: [] } });
+  if (sub === "status" || sub === "setup") return m.reply(ticketSetup.panel(m.guild, m.author.id));
   if (sub === "panel") {
     const channel = a[1] ? getChannel(m, a[1]) : m.channel;
     if (!channel || channel.type !== ChannelType.GuildText) return err(m, "choose a text channel");
@@ -1365,7 +1359,7 @@ def("ticket", P.ManageGuild, async (m, a, prefix) => {
     value = a.slice(1).join(" ").trim();
     if (!value || value.length > (sub === "title" ? 256 : 2000)) return err(m, "enter valid text within the Discord limit");
     key = sub;
-  } else return usage(m, prefix, "ticket [status|category <id>|staff <@role>|title <text>|description <text>|panel [#channel]|controls]");
+  } else return usage(m, prefix, "ticket [setup|status|category <id>|staff <@role>|title <text>|description <text>|panel [#channel]|controls]");
   const previous = cfg[key]; cfg[key] = value;
   try { await tickets.persist(); }
   catch (e) { cfg[key] = previous; save(); return err(m, "couldn't save ticket settings"); }
@@ -4268,6 +4262,10 @@ client.on("interactionCreate", async (i) => {
   try {
     if (i.isChatInputCommand?.()) return;
     if (i.customId?.startsWith("servers:")) return await serverManager.onInteraction(i);
+    if (i.customId?.startsWith("ticketsetup:")) {
+      await resolveOwnerApplication();
+      return await ticketSetup.run(i);
+    }
     if (i.customId?.startsWith("ticket:")) return await tickets.run(i);
     if ((i.isButton() && /^(ms|lb|help|am):/.test(i.customId)) ||
         (i.isStringSelectMenu() && i.customId.startsWith("help:"))) await resolveOwnerApplication();

@@ -29,7 +29,13 @@ The default local data file is still `config.json` at the repository root. `CONF
 
 ## Tickets
 
-Use `,help Tickets` for the ticket command. A server manager can run `,ticket category <category ID>`, `,ticket staff @role`, and `,ticket panel #channel`. Set the panel text with `,ticket title <text>` and `,ticket description <text>`, then publish a new panel to apply its appearance. The previous panel becomes inactive. `,ticket status` shows the settings.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:a18a7c3239bc463e717c0e043ec2419f068ca22247c0de05ca883c3756c968b9 -->
+
+Use `,ticket` or `,ticket setup` to open the interactive setup. Choose the ticket category, staff role and panel channel from the menus, edit the title and description, then select **Publish panel**. Only the person who opened setup, with **Manage Server** or bot owner access, can use its controls. Changes are saved as you go; publishing activates the new panel and deactivates the previous one. Use `,help Tickets` for the ticket command. Existing commands such as `,ticket category <category ID>`, `,ticket staff @role`, `,ticket title <text>`, `,ticket description <text>`, and `,ticket panel #channel` also work.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated:v1 -->
 
